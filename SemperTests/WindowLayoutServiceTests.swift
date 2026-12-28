@@ -551,9 +551,25 @@ struct WindowLayoutServiceTests {
         let (service, backend, _) = fixture()
         await backend.setFrame(CGRect(x: -100, y: 100, width: 400, height: 300))
         try await service.perform(.leftHalf)
+        #expect(!service.canRestore)
+        #expect(service.message?.contains("cannot be restored") == true)
         await #expect(throws: WindowLayoutError.self) { try await service.perform(.restore) }
         #expect(await backend.requestedFrames.count == 1)
         #expect(service.message?.contains("does not fit") == true)
+    }
+
+    @Test("A constrained write from an offscreen frame does not offer restore")
+    func constrainedWriteFromOffscreenFrame() async {
+        let (service, backend, _) = fixture()
+        let initialFrame = CGRect(x: -100, y: 100, width: 400, height: 300)
+        let constrainedFrame = CGRect(x: 0, y: 25, width: 600, height: 700)
+        await backend.setFrame(initialFrame)
+        await backend.setForcedFrame(constrainedFrame)
+
+        await #expect(throws: WindowLayoutError.self) { try await service.perform(.leftHalf) }
+        #expect(await backend.state?.frame == constrainedFrame)
+        #expect(!service.canRestore)
+        #expect(service.message?.contains("cannot be restored") == true)
     }
 
     @Test("Constrained and partially failed writes retain the observed result for restore", arguments: [false, true])

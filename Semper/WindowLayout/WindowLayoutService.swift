@@ -5,6 +5,7 @@ import Observation
 enum WindowLayoutError: LocalizedError {
     case stopped, busy, noTarget, noRestore, placementReview, missingWindow, changedWindow, changedDisplays
     case invalidPlacement, unsupported(WorkspaceWindowIssue), unverifiedWrite, fullHeightReadback, constrained
+    case constrainedWithoutRestore
     case writeFailed(String)
 
     var errorDescription: String? {
@@ -34,6 +35,8 @@ enum WindowLayoutError: LocalizedError {
         case .fullHeightReadback:
             "The app returned a full-height window that cannot be restored automatically. Check or adjust the window in its app, then choose Keep Current Placement."
         case .constrained: "The app constrained the placement. The observed change can be restored."
+        case .constrainedWithoutRestore:
+            "The app constrained the placement. The previous placement cannot be restored because it does not fit the usable display area."
         case .writeFailed(let reason): reason
         }
     }
@@ -47,6 +50,10 @@ final class WindowLayoutService {
         let before: CGRect
         let after: CGRect
         let displays: [WorkspaceDisplay]
+
+        var fitsUsableDisplay: Bool {
+            displays.contains { $0.visibleFrame.contains(before) }
+        }
     }
 
     private(set) var isRunning = false
@@ -54,7 +61,9 @@ final class WindowLayoutService {
     private(set) var permission: ModulePermissionState = .notDetermined
     private(set) var message: String?
     private(set) var requiresPlacementReview = false
-    var canRestore: Bool { isRunning && !isBusy && previousPlacement != nil && !requiresPlacementReview }
+    var canRestore: Bool {
+        isRunning && !isBusy && previousPlacement?.fitsUsableDisplay == true && !requiresPlacementReview
+    }
 
     private let backend: any WindowLayoutWindowBackend
     private let mutationAdmission: MutationAdmissionGate
@@ -242,7 +251,11 @@ final class WindowLayoutService {
         let observation = try await backend.move(
             windowID, to: target, expected: frame, expectedDisplays: displays)
         try record(observation, windowID: windowID, target: target, displays: displays, restoring: nil)
-        message = "\(action.title) applied and verified. Restore returns to the preceding placement."
+        if previousPlacement?.fitsUsableDisplay == true {
+            message = "\(action.title) applied and verified. Restore returns to the preceding placement."
+        } else {
+            message = "\(action.title) applied and verified. The previous placement cannot be restored because it does not fit the usable display area."
+        }
     }
 
     private func restore(_ previous: PreviousPlacement) async throws {
@@ -253,7 +266,7 @@ final class WindowLayoutService {
         guard frame == previous.after else { throw WindowLayoutError.changedWindow }
         let displays = WindowLayoutGeometry.topologyIdentity(await backend.displays())
         guard displays == previous.displays else { throw WindowLayoutError.changedDisplays }
-        guard displays.contains(where: { $0.visibleFrame.contains(previous.before) }) else {
+        guard previous.fitsUsableDisplay else {
             throw WindowLayoutError.invalidPlacement
         }
         try Task.checkCancellation()
@@ -304,7 +317,8 @@ final class WindowLayoutService {
             if observation.before == after {
                 throw WindowLayoutError.writeFailed("The app kept the window in its current placement.")
             }
-            throw WindowLayoutError.constrained
+            throw previousPlacement?.fitsUsableDisplay == true
+                ? WindowLayoutError.constrained : WindowLayoutError.constrainedWithoutRestore
         }
     }
 }
